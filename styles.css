@@ -687,6 +687,13 @@ body {
 .ipod-editor-card > *, .music-editor-controls, .soundcloud-entry { min-width: 0; max-width: 100%; }
 .music-editor-controls { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 9px; padding-top: 10px; border-top: 1px solid #e6dfd0; text-align: left; }
 .music-editor-heading { color: var(--green-deep); font-family: var(--font-serif); font-size: 15px; font-weight: 600; }
+.music-adjustments { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid #e6dfd0; }
+.music-adjust-field { display: grid; gap: 6px; }
+.edit-form input.music-volume-slider { width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; accent-color: var(--green-deep); cursor: pointer; }
+.music-start-field { display: grid; gap: 6px; }
+.music-start-row { display: grid; grid-template-columns: minmax(0, 88px) minmax(0, 1fr); gap: 8px; align-items: center; }
+.music-start-row input { text-align: center; font-variant-numeric: tabular-nums; }
+.music-adjustments .button { justify-self: start; min-height: 36px; }
 
 
 @media (max-width: 700px) {

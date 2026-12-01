@@ -92,6 +92,8 @@ let soundCloudApiPromise = null;
 let soundCloudDuration = 0;
 let soundCloudPosition = 0;
 let soundCloudPlaying = false;
+let soundCloudAppliedStart = false;
+let audioAppliedStart = false;
 
 function encodeShareData(value) {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -111,7 +113,7 @@ function decodeShareData(value) {
 function normalizeSoundCloudUrl(value) {
   try {
     const url = new URL(value.trim());
-    const supportedHosts = new Set(["soundcloud.com", "www.soundcloud.com", "on.soundcloud.com"]);
+    const supportedHosts = new Set(["soundcloud.com", "www.soundcloud.com", "m.soundcloud.com", "on.soundcloud.com"]);
     if (!supportedHosts.has(url.hostname.toLowerCase()) || !url.pathname || url.pathname === "/") return null;
     url.protocol = "https:";
     return url.toString();
@@ -124,12 +126,38 @@ function isAllowedMediaSrc(src) {
   return typeof src === "string" && (src.startsWith("/api/media?id=") || src.startsWith("/public/uploads/"));
 }
 
+function normalizeStartSec(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.min(36000, Math.round(num));
+}
+
+function normalizeVolume(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 100;
+  return Math.min(100, Math.max(0, Math.round(num)));
+}
+
+function parseTimeToSeconds(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return 0;
+  if (/^\d+$/.test(raw)) return normalizeStartSec(Number(raw));
+  const parts = raw.split(":");
+  if (parts.length !== 2 || !/^\d+$/.test(parts[0]) || !/^\d{1,2}$/.test(parts[1])) return null;
+  const minutes = Number(parts[0]);
+  const seconds = Number(parts[1]);
+  if (seconds >= 60) return null;
+  return normalizeStartSec(minutes * 60 + seconds);
+}
+
 function normalizeMusic(value) {
+  const startSec = normalizeStartSec(value?.startSec);
+  const volume = normalizeVolume(value?.volume);
   if (value?.kind === "audio" && isAllowedMediaSrc(value.src)) {
-    return { kind: "audio", src: value.src, name: typeof value.name === "string" ? value.name.slice(0, 160) : "Christmas soundtrack" };
+    return { kind: "audio", src: value.src, name: typeof value.name === "string" ? value.name.slice(0, 160) : "Christmas soundtrack", startSec, volume };
   }
   const soundCloudUrl = value?.kind === "soundcloud" ? normalizeSoundCloudUrl(value.url || "") : null;
-  return soundCloudUrl ? { kind: "soundcloud", url: soundCloudUrl } : null;
+  return soundCloudUrl ? { kind: "soundcloud", url: soundCloudUrl, startSec, volume } : null;
 }
 
 function safeSetState(data) {
@@ -295,7 +323,7 @@ function renderSideCrystals() {
   });
 }
 
-function makeScrapbookCard(day, card = state.cards[day - 1], includeMusic = true) {
+function makeScrapbookCard(day, card = state.cards[day - 1], includeMusic = true, interactiveMusic = true) {
   const note = document.createElement("article");
   note.className = "scrapbook-card";
   note.setAttribute("aria-label", `December ${day} scrapbook note`);
@@ -341,7 +369,7 @@ function makeScrapbookCard(day, card = state.cards[day - 1], includeMusic = true
   photo.append(caption);
 
   artboard.append(template, letter, photo);
-  if (includeMusic && card.music) artboard.append(makeMusicCard(day, false));
+  if (includeMusic && card.music) artboard.append(makeMusicCard(day, false, null, interactiveMusic));
   note.append(artboard);
 
   if (card.media && card.media.kind !== "image") {
@@ -369,7 +397,7 @@ function makeCardArtwork(day) {
   return figure;
 }
 
-function makeMusicCard(day, showUpload) {
+function makeMusicCard(day, showUpload, onMusicChange = null, interactive = true) {
   const music = state.cards[day - 1].music;
   const player = document.createElement("section");
   player.className = "ipod-player-card";
@@ -395,7 +423,7 @@ function makeMusicCard(day, showUpload) {
   screenLabel.textContent = "NOW PLAYING";
   const track = document.createElement("strong");
   track.className = "ipod-track-name";
-  track.textContent = music?.name || (music?.kind === "soundcloud" ? "Loading SoundCloud track…" : "Your song goes here");
+  track.textContent = music?.name || (music?.kind === "soundcloud" ? (interactive ? "Loading SoundCloud track…" : "SoundCloud track") : "Your song goes here");
   const screenHint = document.createElement("span");
   screenHint.className = "ipod-screen-hint";
   screenHint.textContent = music?.kind === "soundcloud" ? "SoundCloud stream" : music ? "A little soundtrack for today" : "Add music for this card";
@@ -413,7 +441,7 @@ function makeMusicCard(day, showUpload) {
   progress.max = "100";
   progress.value = "0";
   progress.setAttribute("aria-label", "Music progress");
-  progress.addEventListener("input", () => seekMusic(day, Number(progress.value)));
+  if (interactive) progress.addEventListener("input", () => seekMusic(day, Number(progress.value)));
   const times = document.createElement("div");
   times.className = "ipod-time-labels";
   const currentTime = document.createElement("span");
@@ -427,14 +455,14 @@ function makeMusicCard(day, showUpload) {
   play.className = "ipod-play";
   play.type = "button";
   play.dataset.day = String(day);
-  play.disabled = !music || (music.kind === "soundcloud" && !soundCloudWidgetReady);
-  play.setAttribute("aria-pressed", String(day === state.activeMusicDay && (music?.kind === "soundcloud" ? soundCloudPlaying : !calendarAudio.paused && !calendarAudio.ended)));
+  play.disabled = !interactive || !music || (music.kind === "soundcloud" && !soundCloudWidgetReady);
+  play.setAttribute("aria-pressed", String(interactive && day === state.activeMusicDay && (music?.kind === "soundcloud" ? soundCloudPlaying : !calendarAudio.paused && !calendarAudio.ended)));
   play.setAttribute("aria-label", "Play music");
   play.classList.toggle("is-playing", play.getAttribute("aria-pressed") === "true");
-  play.addEventListener("click", () => toggleMusic(day));
+  if (interactive) play.addEventListener("click", () => toggleMusic(day));
   frame.append(art, screen, trackMeta, controlSurface, progress, times, play);
 
-  if (music?.kind === "soundcloud") {
+  if (music?.kind === "soundcloud" && interactive) {
     const widgetUrl = new URL("https://w.soundcloud.com/player/");
     widgetUrl.searchParams.set("url", music.url);
     widgetUrl.searchParams.set("auto_play", "false");
@@ -468,7 +496,7 @@ function makeMusicCard(day, showUpload) {
     player.append(frame);
   }
 
-  syncMusicProgress();
+  if (interactive) syncMusicProgress();
 
   if (showUpload && state.editMode && !state.sharedView) {
     const editor = document.createElement("div");
@@ -488,7 +516,7 @@ function makeMusicCard(day, showUpload) {
     status.className = "ipod-upload-status";
     status.setAttribute("aria-live", "polite");
     status.textContent = music?.kind === "audio" ? `Attached: ${music.name}` : "MP3, M4A, OGG, WAV, AAC, FLAC, or WebM · up to 4 MB";
-    input.addEventListener("change", () => uploadMusic(input, status, day));
+    input.addEventListener("change", () => uploadMusic(input, status, day, onMusicChange));
     uploadLabel.append(input);
 
     const soundCloudForm = document.createElement("div");
@@ -508,22 +536,140 @@ function makeMusicCard(day, showUpload) {
     linkStatus.className = "ipod-upload-status";
     linkStatus.setAttribute("aria-live", "polite");
     linkStatus.textContent = "The card keeps this link with its own music player.";
-    soundCloudButton.addEventListener("click", () => {
+
+    const applySoundCloudLink = () => {
       const normalizedUrl = normalizeSoundCloudUrl(soundCloudInput.value);
       if (!normalizedUrl) {
         linkStatus.textContent = "Paste a valid soundcloud.com track or playlist URL.";
         soundCloudInput.focus();
-        return;
+        return false;
       }
-      state.cards[day - 1].music = { kind: "soundcloud", url: normalizedUrl };
+      const existing = state.cards[day - 1].music;
+      const sameTrack = existing?.kind === "soundcloud" && existing.url === normalizedUrl;
+      state.cards[day - 1].music = {
+        kind: "soundcloud",
+        url: normalizedUrl,
+        startSec: sameTrack ? normalizeStartSec(existing.startSec) : 0,
+        volume: normalizeVolume(existing?.volume),
+      };
       state.customCards.add(day);
       saveState();
       showMusic(day);
-      player.replaceWith(makeMusicCard(day, true));
-      showToast(`SoundCloud track added to day ${String(day).padStart(2, "0")}.`);
-    });
+      player.replaceWith(makeMusicCard(day, true, onMusicChange, true));
+      onMusicChange?.();
+      showToast(`SoundCloud track updated for day ${String(day).padStart(2, "0")}.`);
+      return true;
+    };
+
+    soundCloudButton.addEventListener("click", applySoundCloudLink);
     soundCloudForm.append(soundCloudLabel, soundCloudInput, soundCloudButton, linkStatus);
     editor.append(heading, uploadLabel, status, soundCloudForm);
+
+    let startInput = null;
+    const applyStartInput = () => {
+      if (!startInput || !state.cards[day - 1].music) return true;
+      const parsed = parseTimeToSeconds(startInput.value);
+      if (parsed === null) {
+        startInput.focus();
+        showToast("Enter start time as mm:ss (for example 0:45).");
+        return false;
+      }
+      state.cards[day - 1].music.startSec = parsed;
+      startInput.value = formatTime(parsed);
+      state.customCards.add(day);
+      seekToSeconds(day, parsed);
+      return true;
+    };
+
+    if (music) {
+      const adjustments = document.createElement("div");
+      adjustments.className = "music-adjustments";
+
+      const volumeLabel = document.createElement("label");
+      volumeLabel.className = "music-adjust-field";
+      const currentVolume = normalizeVolume(music.volume);
+      const volumeText = document.createElement("span");
+      volumeText.textContent = `Player volume · ${currentVolume}%`;
+      const volumeRange = document.createElement("input");
+      volumeRange.className = "music-volume-slider";
+      volumeRange.type = "range";
+      volumeRange.min = "0";
+      volumeRange.max = "100";
+      volumeRange.value = String(currentVolume);
+      volumeRange.setAttribute("aria-label", "Player volume");
+      volumeRange.addEventListener("input", () => {
+        const nextVolume = normalizeVolume(volumeRange.value);
+        volumeText.textContent = `Player volume · ${nextVolume}%`;
+        if (state.cards[day - 1].music) state.cards[day - 1].music.volume = nextVolume;
+        applyPlayerVolume(day, nextVolume);
+      });
+      volumeRange.addEventListener("change", () => {
+        state.customCards.add(day);
+        saveState();
+      });
+      volumeLabel.append(volumeText, volumeRange);
+
+      const startField = document.createElement("div");
+      startField.className = "music-start-field";
+      const startLabel = document.createElement("label");
+      startLabel.textContent = "Start playing at (mm:ss)";
+      startInput = document.createElement("input");
+      startInput.type = "text";
+      startInput.inputMode = "numeric";
+      startInput.placeholder = "0:00";
+      startInput.value = formatTime(normalizeStartSec(music.startSec));
+      startInput.setAttribute("aria-label", "Start playing at timestamp");
+      startInput.addEventListener("change", () => {
+        if (applyStartInput()) saveState();
+      });
+      const useCurrentButton = document.createElement("button");
+      useCurrentButton.className = "button button-quiet";
+      useCurrentButton.type = "button";
+      useCurrentButton.textContent = "Use current time";
+      useCurrentButton.addEventListener("click", () => {
+        const currentSec = getActiveMusicSeconds(day);
+        if (state.cards[day - 1].music) {
+          state.cards[day - 1].music.startSec = currentSec;
+          startInput.value = formatTime(currentSec);
+          state.customCards.add(day);
+          saveState();
+          showToast(`Start time set to ${formatTime(currentSec)}.`);
+        }
+      });
+      const startRow = document.createElement("div");
+      startRow.className = "music-start-row";
+      startRow.append(startInput, useCurrentButton);
+      startLabel.append(startRow);
+      startField.append(startLabel);
+
+      const removeMusicButton = document.createElement("button");
+      removeMusicButton.className = "button button-quiet";
+      removeMusicButton.type = "button";
+      removeMusicButton.textContent = "Remove music";
+      removeMusicButton.addEventListener("click", () => {
+        state.cards[day - 1].music = null;
+        state.customCards.add(day);
+        saveState();
+        showMusic(day);
+        player.replaceWith(makeMusicCard(day, true, onMusicChange, true));
+        onMusicChange?.();
+        showToast(`Music removed from day ${String(day).padStart(2, "0")}.`);
+      });
+
+      adjustments.append(volumeLabel, startField, removeMusicButton);
+      editor.append(adjustments);
+    }
+
+    player._commitPendingMusic = () => {
+      const rawUrl = soundCloudInput.value.trim();
+      const currentUrl = music?.kind === "soundcloud" ? music.url : "";
+      if (rawUrl && rawUrl !== currentUrl) {
+        if (!applySoundCloudLink()) return false;
+      }
+      return applyStartInput();
+    };
+
+    editor.append();
     player.append(editor);
     player.classList.add("ipod-editor-card");
   }
@@ -579,7 +725,7 @@ function makeEditor(day) {
       title: titleInput.value,
       message: messageInput.value,
       photoCaption: photoCaptionInput.value,
-    }, true);
+    }, true, false);
     samplePreview.replaceWith(previewCard);
     samplePreview = previewCard;
     enablePhotoPicker(samplePreview);
@@ -644,10 +790,14 @@ function makeEditor(day) {
   cancelButton.addEventListener("click", () => dialog.close());
   actions.append(saveButton, cancelButton);
 
-  const musicCard = makeMusicCard(day, true);
+  const musicCard = makeMusicCard(day, true, refreshPreview, true);
   form.append(titleLabel, messageLabel, photoCaptionLabel, mediaLabel, musicCard, actions);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    const activeMusicCard = form.querySelector(".ipod-player-card");
+    if (activeMusicCard?._commitPendingMusic && !activeMusicCard._commitPendingMusic()) {
+      return;
+    }
     state.cards[day - 1] = {
       ...state.cards[day - 1],
       title: titleInput.value.trim(),
@@ -668,7 +818,7 @@ function makeEditor(day) {
     title: titleInput.value,
     message: messageInput.value,
     photoCaption: photoCaptionInput.value,
-  }, true);
+  }, true, false);
   enablePhotoPicker(samplePreview);
   const openPhotoPicker = (event) => {
     if (!event.target.closest(".template-photo")) return;
@@ -769,14 +919,23 @@ function initializeSoundCloudWidget(iframe, day) {
     soundCloudDuration = 0;
     soundCloudPosition = 0;
     soundCloudPlaying = false;
+    soundCloudAppliedStart = false;
     const events = window.SC.Widget.Events;
     const isActiveWidget = () => widget === soundCloudWidget && state.activeMusicDay === day;
     widget.bind(events.READY, () => {
       if (!isActiveWidget()) return;
       soundCloudWidgetReady = true;
+      const music = state.cards[day - 1]?.music;
+      const volume = normalizeVolume(music?.volume);
+      const startMs = normalizeStartSec(music?.startSec) * 1000;
+      widget.setVolume(volume);
       widget.getDuration((duration) => {
         if (!isActiveWidget()) return;
         soundCloudDuration = Number(duration) || 0;
+        if (startMs > 0 && (!soundCloudDuration || startMs < soundCloudDuration)) {
+          soundCloudPosition = startMs;
+          widget.seekTo(startMs);
+        }
         syncMusicProgress();
       });
       widget.getCurrentSound((sound) => {
@@ -806,6 +965,17 @@ function initializeSoundCloudWidget(iframe, day) {
     widget.bind(events.PLAY, () => {
       if (!isActiveWidget()) return;
       soundCloudPlaying = true;
+      const music = state.cards[day - 1]?.music;
+      widget.setVolume(normalizeVolume(music?.volume));
+      const startMs = normalizeStartSec(music?.startSec) * 1000;
+      if (!soundCloudAppliedStart && startMs > 0 && (!soundCloudDuration || startMs < soundCloudDuration)) {
+        soundCloudAppliedStart = true;
+        if (soundCloudPosition < startMs - 1000) {
+          widget.seekTo(startMs);
+        }
+      } else {
+        soundCloudAppliedStart = true;
+      }
       syncMusicButtons();
     });
     widget.bind(events.PAUSE, () => {
@@ -850,6 +1020,9 @@ function showMusic(day = state.activeMusicDay) {
   soundCloudDuration = 0;
   soundCloudPosition = 0;
   soundCloudPlaying = false;
+  soundCloudAppliedStart = false;
+  audioAppliedStart = false;
+  calendarAudio.volume = normalizeVolume(music?.volume) / 100;
   if (music?.kind === "audio") {
     calendarAudio.src = music.src;
     calendarAudio.load();
@@ -860,6 +1033,40 @@ function showMusic(day = state.activeMusicDay) {
   }
   syncMusicButtons();
   syncMusicProgress();
+}
+
+function applyPlayerVolume(day, volume) {
+  if (day !== state.activeMusicDay) return;
+  const normalized = normalizeVolume(volume);
+  const music = state.cards[day - 1]?.music;
+  if (music?.kind === "audio") {
+    calendarAudio.volume = normalized / 100;
+  } else if (music?.kind === "soundcloud" && soundCloudWidgetReady && soundCloudWidget) {
+    soundCloudWidget.setVolume(normalized);
+  }
+}
+
+function getActiveMusicSeconds(day) {
+  if (day !== state.activeMusicDay) return 0;
+  const music = state.cards[day - 1]?.music;
+  if (music?.kind === "soundcloud") return Math.max(0, Math.round(soundCloudPosition / 1000));
+  if (music?.kind === "audio") return Math.max(0, Math.round(calendarAudio.currentTime || 0));
+  return 0;
+}
+
+function seekToSeconds(day, seconds) {
+  if (day !== state.activeMusicDay) return;
+  const music = state.cards[day - 1]?.music;
+  const target = normalizeStartSec(seconds);
+  if (music?.kind === "audio" && Number.isFinite(calendarAudio.duration)) {
+    calendarAudio.currentTime = Math.min(target, calendarAudio.duration || target);
+    syncMusicProgress();
+  } else if (music?.kind === "soundcloud" && soundCloudWidgetReady && soundCloudWidget) {
+    const targetMs = target * 1000;
+    soundCloudPosition = soundCloudDuration ? Math.min(targetMs, soundCloudDuration) : targetMs;
+    soundCloudWidget.seekTo(soundCloudPosition);
+    syncMusicProgress();
+  }
 }
 
 function formatTime(seconds) {
@@ -938,7 +1145,7 @@ async function uploadMediaFile(file, contentType) {
   return payload;
 }
 
-async function uploadMusic(input, status, day) {
+async function uploadMusic(input, status, day, onMusicChange = null) {
   const file = input.files?.[0];
   if (!file) return;
   const extension = file.name.split(".").pop()?.toLowerCase();
@@ -951,12 +1158,14 @@ async function uploadMusic(input, status, day) {
   status.textContent = "Uploading your song…";
   try {
     const uploaded = await uploadMediaFile(file, contentType);
-    state.cards[day - 1].music = { src: uploaded.src, kind: "audio", name: file.name };
+    const existingVolume = normalizeVolume(state.cards[day - 1].music?.volume);
+    state.cards[day - 1].music = { src: uploaded.src, kind: "audio", name: file.name, startSec: 0, volume: existingVolume };
     state.customCards.add(day);
     saveState();
     showMusic(day);
     const existingPlayer = dialogContent.querySelector(".ipod-player-card");
-    if (existingPlayer) existingPlayer.replaceWith(makeMusicCard(day, true));
+    if (existingPlayer) existingPlayer.replaceWith(makeMusicCard(day, true, onMusicChange, true));
+    onMusicChange?.();
     showToast(`Song added to day ${String(day).padStart(2, "0")}.`);
   } catch (error) {
     status.textContent = error?.message || "Upload failed. Please try again.";
@@ -1016,7 +1225,17 @@ calendarAudio.addEventListener("pause", syncMusicButtons);
 calendarAudio.addEventListener("ended", syncMusicButtons);
 calendarAudio.addEventListener("timeupdate", syncMusicProgress);
 calendarAudio.addEventListener("durationchange", syncMusicProgress);
-calendarAudio.addEventListener("loadedmetadata", syncMusicProgress);
+calendarAudio.addEventListener("loadedmetadata", () => {
+  const music = state.cards[state.activeMusicDay - 1]?.music;
+  if (!audioAppliedStart && music?.kind === "audio") {
+    audioAppliedStart = true;
+    const startSec = normalizeStartSec(music.startSec);
+    if (startSec > 0 && Number.isFinite(calendarAudio.duration) && startSec < calendarAudio.duration) {
+      calendarAudio.currentTime = startSec;
+    }
+  }
+  syncMusicProgress();
+});
 recipientInput?.addEventListener("change", updateNames);
 senderInput?.addEventListener("change", updateNames);
 dialogClose.addEventListener("click", () => dialog.close());
