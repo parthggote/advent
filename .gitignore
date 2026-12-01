@@ -1,0 +1,4 @@
+.playwright-mcp/
+*.zip
+public/uploads/
+node_modules/
