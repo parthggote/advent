@@ -724,7 +724,7 @@ body {
   width: 100vw;
   height: 160px;
   transform: translateX(-50%);
-  background: url("public/assets/snowy-trees.png") center bottom / auto 300px repeat-x;
+  background: url("assets/snowy-trees.png") center bottom / auto 300px repeat-x;
   pointer-events: none;
   content: "";
 }

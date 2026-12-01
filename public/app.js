@@ -335,7 +335,7 @@ function makeScrapbookCard(day, card = state.cards[day - 1], includeMusic = true
   artboard.className = "scrapbook-artboard";
   const template = document.createElement("img");
   template.className = "scrapbook-template-art";
-  template.src = "public/assets/card-note-template-pin.png";
+  template.src = "assets/card-note-template-pin.png";
   template.alt = "Burgundy Christmas scrapbook card with a lace note and photo frame";
   template.draggable = false;
 
@@ -392,7 +392,7 @@ function makeCardArtwork(day) {
   figure.className = "sample-card";
   const image = document.createElement("img");
   image.className = "card-artwork";
-  image.src = `public/assets/card-${String(day).padStart(2, "0")}.svg`;
+  image.src = `assets/card-${String(day).padStart(2, "0")}.svg`;
   image.alt = `Original Advent card artwork for day ${String(day).padStart(2, "0")}`;
   image.decoding = "async";
   figure.append(image);
@@ -410,7 +410,7 @@ function makeMusicCard(day, showUpload, onMusicChange = null, interactive = true
   frame.className = "ipod-frame";
   const art = document.createElement("img");
   art.className = "ipod-art";
-  art.src = "public/assets/red-mp3-player-cutout.png";
+  art.src = "assets/red-mp3-player-cutout.png";
   art.alt = "Red vintage music player";
   art.draggable = false;
 

@@ -4,9 +4,10 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { handleCalendarRequest, handleMediaRequest } from "./lib/handlers.mjs";
+import fallbackIndexHtml from "./lib/index-html.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const root = existsSync(join(__dirname, "index.html")) ? __dirname : process.cwd();
+const root = existsSync(join(__dirname, "public")) ? __dirname : process.cwd();
 
 try {
   process.loadEnvFile?.(join(root, ".env"));
@@ -36,32 +37,20 @@ const mimeTypes = {
   ".webp": "image/webp",
 };
 
-// Literal path joins allow @vercel/nft to trace these root static files into the serverless bundle.
-const rootCandidates = {
-  "/index.html": [
-    join(__dirname, "index.html"),
-    join(process.cwd(), "index.html"),
-  ],
-  "/styles.css": [
-    join(__dirname, "styles.css"),
-    join(process.cwd(), "styles.css"),
-  ],
-  "/WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg": [
-    join(__dirname, "WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg"),
-    join(process.cwd(), "WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg"),
-  ],
-  "/public/app.js": [
-    join(__dirname, "public", "app.js"),
-    join(process.cwd(), "public", "app.js"),
-  ],
-};
+async function findPublicFile(pathname) {
+  const relative = pathname.startsWith("/public/")
+    ? pathname.slice("/public/".length)
+    : pathname.replace(/^\/+/, "");
+  if (!relative) return null;
 
-async function findExistingFile(candidates) {
-  for (const candidate of candidates) {
+  for (const base of [__dirname, process.cwd()]) {
+    const publicDir = resolve(base, "public");
+    const resolved = resolve(publicDir, relative);
+    if (!resolved.startsWith(`${publicDir}${sep}`)) continue;
     try {
-      if ((await stat(candidate)).isFile()) return candidate;
+      if ((await stat(resolved)).isFile()) return resolved;
     } catch {
-      // Try next candidate path.
+      // Try next base path.
     }
   }
   return null;
@@ -98,29 +87,28 @@ export default async function handler(request, response) {
       return;
     }
 
-    const requestedPath = route === "/edit" || route === "/preview"
-      ? "/index.html"
-      : pathname;
-
-    let filePath = null;
-    if (requestedPath in rootCandidates) {
-      filePath = await findExistingFile(rootCandidates[requestedPath]);
-    } else if (requestedPath.startsWith("/public/")) {
-      const relativePublicPath = requestedPath.slice("/public/".length);
-      const candidates = [__dirname, process.cwd()].map((base) => {
-        const publicDir = resolve(base, "public");
-        const resolved = resolve(publicDir, relativePublicPath);
-        return resolved.startsWith(`${publicDir}${sep}`) ? resolved : null;
-      }).filter(Boolean);
-      if (!candidates.length) {
-        response.writeHead(403).end("Forbidden");
-        return;
+    if (route === "/edit" || route === "/preview") {
+      let html = fallbackIndexHtml;
+      for (const candidate of [join(__dirname, "index.html"), join(process.cwd(), "index.html")]) {
+        try {
+          if ((await stat(candidate)).isFile()) {
+            html = await readFile(candidate, "utf8");
+            break;
+          }
+        } catch {
+          // Use bundled HTML fallback on serverless environments.
+        }
       }
-      filePath = await findExistingFile(candidates);
+      response.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+      });
+      response.end(request.method === "HEAD" ? undefined : html);
+      return;
     }
 
+    const filePath = await findPublicFile(pathname);
     if (!filePath) {
-      console.error("Static file not found:", requestedPath, { __dirname, cwd: process.cwd() });
       response.writeHead(404).end("Not found");
       return;
     }
