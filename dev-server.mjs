@@ -1,10 +1,16 @@
 import { createServer } from "node:http";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { handleCalendarRequest, handleMediaRequest } from "./lib/handlers.mjs";
 
 const root = resolve(fileURLToPath(new URL(".", import.meta.url)));
+try {
+  process.loadEnvFile?.(join(root, ".env"));
+} catch {
+  // Optional local .env file.
+}
+
 const mimeTypes = {
   ".gif": "image/gif",
   ".jpg": "image/jpeg",
@@ -26,61 +32,21 @@ const mimeTypes = {
   ".webm": "video/webm",
   ".webp": "image/webp",
 };
-const uploadTypes = {
-  "image/jpeg": { ext: ".jpg", kind: "image" },
-  "image/png": { ext: ".png", kind: "image" },
-  "image/webp": { ext: ".webp", kind: "image" },
-  "image/gif": { ext: ".gif", kind: "image" },
-  "video/mp4": { ext: ".mp4", kind: "video" },
-  "video/webm": { ext: ".webm", kind: "video" },
-  "audio/mpeg": { ext: ".mp3", kind: "audio" },
-  "audio/mp4": { ext: ".m4a", kind: "audio" },
-  "audio/aac": { ext: ".aac", kind: "audio" },
-  "audio/flac": { ext: ".flac", kind: "audio" },
-  "audio/webm": { ext: ".weba", kind: "audio" },
-  "audio/x-wav": { ext: ".wav", kind: "audio" },
-  "audio/wave": { ext: ".wav", kind: "audio" },
-  "audio/ogg": { ext: ".ogg", kind: "audio" },
-  "audio/wav": { ext: ".wav", kind: "audio" },
-};
 
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, "http://localhost");
-    if (request.method === "POST" && url.pathname === "/api/media") {
-      const type = uploadTypes[request.headers["content-type"]?.split(";")[0].toLowerCase()];
-      if (!type) {
-        response.writeHead(415, { "Content-Type": "application/json" }).end(JSON.stringify({ error: "Unsupported media type" }));
-        return;
-      }
-
-      const chunks = [];
-      let size = 0;
-      const maxSize = type.kind === "audio" ? 32 * 1024 * 1024 : 8 * 1024 * 1024;
-      for await (const chunk of request) {
-        size += chunk.length;
-        if (size > maxSize) {
-          response.writeHead(413, { "Content-Type": "application/json" }).end(JSON.stringify({ error: `File is larger than ${type.kind === "audio" ? 32 : 8} MB` }));
-          return;
-        }
-        chunks.push(chunk);
-      }
-      if (!size) {
-        response.writeHead(400).end("Empty upload");
-        return;
-      }
-
-      const uploadDirectory = join(root, "public", "uploads");
-      await mkdir(uploadDirectory, { recursive: true });
-      const filename = `${randomUUID()}${type.ext}`;
-      await writeFile(join(uploadDirectory, filename), Buffer.concat(chunks));
-      response.writeHead(201, { "Content-Type": "application/json; charset=utf-8" });
-      response.end(JSON.stringify({ src: `/public/uploads/${filename}`, kind: type.kind }));
+    if (url.pathname === "/api/calendar") {
+      await handleCalendarRequest(request, response);
+      return;
+    }
+    if (url.pathname === "/api/media") {
+      await handleMediaRequest(request, response);
       return;
     }
 
     if (request.method !== "GET" && request.method !== "HEAD") {
-      response.writeHead(405, { Allow: "GET, HEAD, POST" }).end("Method not allowed");
+      response.writeHead(405, { Allow: "GET, HEAD, POST, PUT" }).end("Method not allowed");
       return;
     }
 

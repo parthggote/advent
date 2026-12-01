@@ -55,6 +55,11 @@ const doors = [
 ];
 
 const STORAGE_KEY = "advent-calendar-state-v2";
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+const calendarIdParam = new URLSearchParams(window.location.search).get("id");
+const CALENDAR_ID = calendarIdParam && /^[a-zA-Z0-9_-]{1,64}$/.test(calendarIdParam) ? calendarIdParam : "default";
+let pendingServerSave = Promise.resolve(false);
+let initialServerLoad = Promise.resolve();
 const state = {
   recipient: "Anushka (chiu mauu)",
   sender: "Parth",
@@ -115,8 +120,12 @@ function normalizeSoundCloudUrl(value) {
   }
 }
 
+function isAllowedMediaSrc(src) {
+  return typeof src === "string" && (src.startsWith("/api/media?id=") || src.startsWith("/public/uploads/"));
+}
+
 function normalizeMusic(value) {
-  if (value?.kind === "audio" && typeof value.src === "string" && value.src.startsWith("/public/uploads/")) {
+  if (value?.kind === "audio" && isAllowedMediaSrc(value.src)) {
     return { kind: "audio", src: value.src, name: typeof value.name === "string" ? value.name.slice(0, 160) : "Christmas soundtrack" };
   }
   const soundCloudUrl = value?.kind === "soundcloud" ? normalizeSoundCloudUrl(value.url || "") : null;
@@ -131,7 +140,7 @@ function safeSetState(data) {
     title: typeof card?.title === "string" ? card.title.slice(0, 90) : cardCopy[index].title,
     message: typeof card?.message === "string" ? card.message.slice(0, 700) : cardCopy[index].message,
     photoCaption: typeof card?.photoCaption === "string" ? card.photoCaption.slice(0, 60) : "",
-    media: card?.media && typeof card.media.src === "string" && card.media.src.startsWith("/public/uploads/") && ["image", "video", "audio"].includes(card.media.kind)
+    media: card?.media && isAllowedMediaSrc(card.media.src) && ["image", "video", "audio"].includes(card.media.kind)
       ? { src: card.media.src, kind: card.media.kind, name: typeof card.media.name === "string" ? card.media.name.slice(0, 120) : "Attached media" }
       : null,
     music: normalizeMusic(card?.music),
@@ -141,6 +150,60 @@ function safeSetState(data) {
   if (legacyMusic && !state.cards[13].music) state.cards[13].music = legacyMusic;
   state.activeMusicDay = Number.isInteger(data.musicDay) && data.musicDay >= 1 && data.musicDay <= 24 ? data.musicDay : 14;
   return true;
+}
+
+function saveLocalState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      recipient: state.recipient,
+      sender: state.sender,
+      cards: state.cards,
+      customCards: [...state.customCards],
+      opened: [...state.opened],
+      musicDay: state.activeMusicDay,
+    }));
+  } catch { showToast("This browser couldn’t save your changes."); }
+}
+
+async function syncStateToServer() {
+  try {
+    const response = await fetch(`/api/calendar?id=${encodeURIComponent(CALENDAR_ID)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        recipient: state.recipient,
+        sender: state.sender,
+        cards: state.cards,
+        customCards: [...state.customCards],
+        musicDay: state.activeMusicDay,
+      }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+function saveState(syncToServer = true) {
+  saveLocalState();
+  if (syncToServer && !state.sharedView) {
+    pendingServerSave = pendingServerSave.then(() => syncStateToServer());
+  }
+}
+
+async function loadStateFromServer() {
+  try {
+    const response = await fetch(`/api/calendar?id=${encodeURIComponent(CALENDAR_ID)}`, { cache: "no-store" });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data?.exists && safeSetState(data)) {
+      saveLocalState();
+      if (recipientInput) recipientInput.value = state.recipient;
+      if (senderInput) senderInput.value = state.sender;
+      if (!dialog.open) showMusic();
+      renderDoors();
+    }
+  } catch { /* Keep local state when database API is unavailable. */ }
 }
 
 function loadState() {
@@ -161,19 +224,7 @@ function loadState() {
     }
   } catch { /* Keep the editable starter calendar if storage is unavailable. */ }
   state.editMode = editRoute;
-}
-
-function saveState() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      recipient: state.recipient,
-      sender: state.sender,
-      cards: state.cards,
-      customCards: [...state.customCards],
-      opened: [...state.opened],
-      musicDay: state.activeMusicDay,
-    }));
-  } catch { showToast("This browser couldn’t save your changes."); }
+  initialServerLoad = loadStateFromServer();
 }
 
 function showToast(message) {
@@ -436,7 +487,7 @@ function makeMusicCard(day, showUpload) {
     const status = document.createElement("span");
     status.className = "ipod-upload-status";
     status.setAttribute("aria-live", "polite");
-    status.textContent = music?.kind === "audio" ? `Attached: ${music.name}` : "MP3, M4A, OGG, WAV, AAC, FLAC, or WebM · up to 32 MB";
+    status.textContent = music?.kind === "audio" ? `Attached: ${music.name}` : "MP3, M4A, OGG, WAV, AAC, FLAC, or WebM · up to 4 MB";
     input.addEventListener("change", () => uploadMusic(input, status, day));
     uploadLabel.append(input);
 
@@ -565,27 +616,18 @@ function makeEditor(day) {
   mediaInput.addEventListener("change", async () => {
     const file = mediaInput.files?.[0];
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      mediaStatus.textContent = "Choose a file smaller than 8 MB";
-      mediaInput.value = "";
-      return;
-    }
     mediaStatus.textContent = "Uploading attachment…";
     try {
-      const response = await fetch("/api/media", {
-        method: "POST",
-        headers: { "Content-Type": file.type },
-        body: file,
-      });
-      if (!response.ok) throw new Error("Upload failed");
-      const uploaded = await response.json();
+      const uploaded = await uploadMediaFile(file, file.type);
       state.cards[day - 1].media = { src: uploaded.src, kind: uploaded.kind, name: file.name };
       state.customCards.add(day);
       saveState();
       mediaStatus.textContent = `Attached: ${file.name}`;
       refreshPreview();
-    } catch {
-      mediaStatus.textContent = "Upload failed. Run this calendar with npm run dev and try again.";
+    } catch (error) {
+      mediaStatus.textContent = error?.message || "Upload failed. Please try again.";
+    } finally {
+      mediaInput.value = "";
     }
   });
 
@@ -654,7 +696,7 @@ function openDoor(day, button) {
   } else {
     dialogContent.replaceChildren(makeScrapbookCard(day));
     state.opened.add(day);
-    saveState();
+    saveState(false);
     updateProgress();
   }
   dialog.showModal();
@@ -663,18 +705,25 @@ function openDoor(day, button) {
 
 async function shareCalendar() {
   updateNames();
-  const payload = {
-    recipient: state.recipient,
-    sender: state.sender,
-    cards: state.cards,
-    customCards: [...state.customCards],
-    musicDay: state.activeMusicDay,
-  };
+  await pendingServerSave;
+  const savedToServer = await syncStateToServer();
   const url = new URL(window.location.href);
   url.pathname = "/preview";
   url.search = "";
   url.hash = "";
-  url.searchParams.set("calendar", encodeShareData(payload));
+  if (CALENDAR_ID !== "default") {
+    url.searchParams.set("id", CALENDAR_ID);
+  }
+  if (!savedToServer) {
+    const payload = {
+      recipient: state.recipient,
+      sender: state.sender,
+      cards: state.cards,
+      customCards: [...state.customCards],
+      musicDay: state.activeMusicDay,
+    };
+    url.searchParams.set("calendar", encodeShareData(payload));
+  }
   try {
     if (navigator.share) {
       await navigator.share({ title: "An Advent calendar for you", text: "A little surprise, every day.", url: url.toString() });
@@ -846,14 +895,52 @@ function seekMusic(day, percentage) {
   }
 }
 
+async function optimizeImageForUpload(file, contentType) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(contentType) || file.size <= 1.5 * 1024 * 1024) {
+    return { body: file, contentType };
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const maxEdge = 1600;
+    const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.86));
+    if (blob && blob.size < file.size) {
+      return { body: blob, contentType: "image/jpeg" };
+    }
+  } catch { /* Fall back to original image if canvas decoding is unavailable. */ }
+  return { body: file, contentType };
+}
+
+async function uploadMediaFile(file, contentType) {
+  const prepared = await optimizeImageForUpload(file, contentType);
+  if (prepared.body.size > MAX_UPLOAD_BYTES) {
+    throw new Error("Choose a file smaller than 4 MB");
+  }
+  const response = await fetch("/api/media", {
+    method: "POST",
+    headers: {
+      "Content-Type": prepared.contentType,
+      "X-File-Name": encodeURIComponent(file.name),
+    },
+    body: prepared.body,
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(payload?.error || "Upload failed. Please try again.");
+  }
+  return payload;
+}
+
 async function uploadMusic(input, status, day) {
   const file = input.files?.[0];
   if (!file) return;
-  if (file.size > 32 * 1024 * 1024) {
-    status.textContent = "Choose a track smaller than 32 MB";
-    input.value = "";
-    return;
-  }
   const extension = file.name.split(".").pop()?.toLowerCase();
   const contentType = file.type || audioMimeByExtension[extension];
   if (!contentType || !contentType.startsWith("audio/")) {
@@ -863,13 +950,7 @@ async function uploadMusic(input, status, day) {
   }
   status.textContent = "Uploading your song…";
   try {
-    const response = await fetch("/api/media", {
-      method: "POST",
-      headers: { "Content-Type": contentType },
-      body: file,
-    });
-    if (!response.ok) throw new Error("Upload failed");
-    const uploaded = await response.json();
+    const uploaded = await uploadMediaFile(file, contentType);
     state.cards[day - 1].music = { src: uploaded.src, kind: "audio", name: file.name };
     state.customCards.add(day);
     saveState();
@@ -877,8 +958,8 @@ async function uploadMusic(input, status, day) {
     const existingPlayer = dialogContent.querySelector(".ipod-player-card");
     if (existingPlayer) existingPlayer.replaceWith(makeMusicCard(day, true));
     showToast(`Song added to day ${String(day).padStart(2, "0")}.`);
-  } catch {
-    status.textContent = "Upload failed. Start the calendar server and try again.";
+  } catch (error) {
+    status.textContent = error?.message || "Upload failed. Please try again.";
   } finally {
     input.value = "";
   }
