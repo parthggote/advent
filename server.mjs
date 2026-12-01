@@ -1,10 +1,13 @@
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { handleCalendarRequest, handleMediaRequest } from "./lib/handlers.mjs";
 
-const root = resolve(fileURLToPath(new URL(".", import.meta.url)));
+const moduleDir = resolve(fileURLToPath(new URL(".", import.meta.url)));
+const root = existsSync(join(moduleDir, "index.html")) ? moduleDir : process.cwd();
+
 try {
   process.loadEnvFile?.(join(root, ".env"));
 } catch {
@@ -33,17 +36,19 @@ const mimeTypes = {
   ".webp": "image/webp",
 };
 
-const staticRootFiles = new Set([
-  "/index.html",
-  "/styles.css",
-  "/WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg",
+const staticRootFiles = new Map([
+  ["/index.html", join(root, "index.html")],
+  ["/styles.css", join(root, "styles.css")],
+  ["/WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg", join(root, "WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg")],
 ]);
 
-function isAllowedStaticPath(requestedPath) {
-  return staticRootFiles.has(requestedPath) || requestedPath.startsWith("/public/");
-}
+export const config = {
+  api: {
+    bodyParser: false,
+  },
+};
 
-const server = createServer(async (request, response) => {
+export default async function handler(request, response) {
   try {
     const url = new URL(request.url || "/", "http://localhost");
     if (url.pathname === "/api/calendar") {
@@ -72,14 +77,17 @@ const server = createServer(async (request, response) => {
       ? "/index.html"
       : pathname;
 
-    if (!isAllowedStaticPath(requestedPath)) {
-      response.writeHead(404).end("Not found");
-      return;
+    let filePath = staticRootFiles.get(requestedPath);
+    if (!filePath && requestedPath.startsWith("/public/")) {
+      filePath = resolve(root, `.${requestedPath}`);
+      if (filePath !== root && !filePath.startsWith(`${root}${sep}`)) {
+        response.writeHead(403).end("Forbidden");
+        return;
+      }
     }
 
-    const filePath = resolve(root, `.${requestedPath}`);
-    if (filePath !== root && !filePath.startsWith(`${root}${sep}`)) {
-      response.writeHead(403).end("Forbidden");
+    if (!filePath) {
+      response.writeHead(404).end("Not found");
       return;
     }
 
@@ -97,11 +105,11 @@ const server = createServer(async (request, response) => {
   } catch {
     response.writeHead(404).end("Not found");
   }
-});
+}
 
-const port = Number(process.env.PORT) || 3000;
-server.listen(port, () => {
-  console.log(`Advent Calendar is running at http://localhost:${port}`);
-});
-
-export default server;
+if (!process.env.VERCEL) {
+  const port = Number(process.env.PORT) || 3000;
+  createServer(handler).listen(port, "127.0.0.1", () => {
+    console.log(`Advent Calendar is running at http://localhost:${port}`);
+  });
+}

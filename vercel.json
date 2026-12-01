@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "server.mjs": {
-      "includeFiles": "{index.html,styles.css,WhatsApp Image*,public/**}"
+      "includeFiles": "{index.html,styles.css,*.jpeg,public/**}"
     }
   },
   "rewrites": [
