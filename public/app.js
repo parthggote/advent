@@ -235,6 +235,9 @@ async function loadStateFromServer() {
 }
 
 function loadState() {
+  if (window.location.pathname === "/") {
+    window.history.replaceState(null, "", `/preview${window.location.search}${window.location.hash}`);
+  }
   const editRoute = /^\/edit\/?$/.test(window.location.pathname);
   const shared = new URLSearchParams(window.location.search).get("calendar");
   if (shared) {
@@ -858,7 +861,7 @@ async function shareCalendar() {
   await pendingServerSave;
   const savedToServer = await syncStateToServer();
   const url = new URL(window.location.href);
-  url.pathname = "/";
+  url.pathname = "/preview";
   url.search = "";
   url.hash = "";
   if (CALENDAR_ID !== "default") {

@@ -62,7 +62,13 @@ const server = createServer(async (request, response) => {
 
     const pathname = decodeURIComponent(url.pathname);
     const route = pathname.replace(/\/+$/, "") || "/";
-    const requestedPath = route === "/" || route === "/edit" || route === "/preview"
+    if (route === "/") {
+      response.writeHead(302, { Location: `/preview${url.search}` });
+      response.end();
+      return;
+    }
+
+    const requestedPath = route === "/edit" || route === "/preview"
       ? "/index.html"
       : pathname;
 
