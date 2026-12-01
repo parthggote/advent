@@ -64,7 +64,10 @@ export const config = {
 
 export default async function handler(request, response) {
   try {
-    const url = new URL(request.url || "/", "http://localhost");
+    const rawUrl = request.url && !request.url.startsWith("/server.mjs")
+      ? request.url
+      : request.headers["x-forwarded-uri"] || request.headers["x-matched-path"] || request.url || "/";
+    const url = new URL(rawUrl, "http://localhost");
     if (url.pathname === "/api/calendar") {
       await handleCalendarRequest(request, response);
       return;
