@@ -9,3 +9,4 @@ export const config = {
 export default async function handler(request, response) {
   return handleMediaRequest(request, response);
 }
+
