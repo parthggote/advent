@@ -858,7 +858,7 @@ async function shareCalendar() {
   await pendingServerSave;
   const savedToServer = await syncStateToServer();
   const url = new URL(window.location.href);
-  url.pathname = "/preview";
+  url.pathname = "/";
   url.search = "";
   url.hash = "";
   if (CALENDAR_ID !== "default") {
