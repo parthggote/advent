@@ -480,7 +480,7 @@ function makeMusicCard(day, showUpload, onMusicChange = null, interactive = true
     source.title = "SoundCloud audio source";
     source.tabIndex = -1;
     source.setAttribute("aria-hidden", "true");
-    source.allow = "autoplay";
+    source.allow = "autoplay; encrypted-media";
     source.referrerPolicy = "strict-origin-when-cross-origin";
     frame.append(source);
     const credit = document.createElement("a");
