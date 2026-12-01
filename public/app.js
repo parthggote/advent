@@ -93,6 +93,7 @@ let soundCloudDuration = 0;
 let soundCloudPosition = 0;
 let soundCloudPlaying = false;
 let soundCloudAppliedStart = false;
+let pendingSoundCloudPlay = false;
 let audioAppliedStart = false;
 
 function encodeShareData(value) {
@@ -458,7 +459,7 @@ function makeMusicCard(day, showUpload, onMusicChange = null, interactive = true
   play.className = "ipod-play";
   play.type = "button";
   play.dataset.day = String(day);
-  play.disabled = !interactive || !music || (music.kind === "soundcloud" && !soundCloudWidgetReady);
+  play.disabled = !interactive || !music;
   play.setAttribute("aria-pressed", String(interactive && day === state.activeMusicDay && (music?.kind === "soundcloud" ? soundCloudPlaying : !calendarAudio.paused && !calendarAudio.ended)));
   play.setAttribute("aria-label", "Play music");
   play.classList.toggle("is-playing", play.getAttribute("aria-pressed") === "true");
@@ -477,7 +478,6 @@ function makeMusicCard(day, showUpload, onMusicChange = null, interactive = true
     widgetUrl.searchParams.set("visual", "false");
     const source = document.createElement("iframe");
     source.className = "soundcloud-audio-source";
-    source.src = widgetUrl.toString();
     source.width = 320;
     source.height = 180;
     source.title = "SoundCloud audio source";
@@ -494,7 +494,13 @@ function makeMusicCard(day, showUpload, onMusicChange = null, interactive = true
     credit.textContent = "Open track on SoundCloud ↗";
     player.append(frame);
     if (showUpload) player.append(credit);
-    requestAnimationFrame(() => initializeSoundCloudWidget(source, day));
+    loadSoundCloudApi().then(() => {
+      if (!source.isConnected || state.activeMusicDay !== day || state.cards[day - 1].music?.kind !== "soundcloud") return;
+      source.src = widgetUrl.toString();
+      initializeSoundCloudWidget(source, day);
+    }).catch(() => {
+      screenHint.textContent = "SoundCloud could not be reached. Check your connection.";
+    });
   } else {
     player.append(frame);
   }
@@ -914,101 +920,120 @@ function loadSoundCloudApi() {
 }
 
 function initializeSoundCloudWidget(iframe, day) {
-  loadSoundCloudApi().then(() => {
-    if (!iframe.isConnected || state.activeMusicDay !== day || state.cards[day - 1].music?.kind !== "soundcloud") return;
-    const widget = window.SC.Widget(iframe);
-    soundCloudWidget = widget;
-    soundCloudWidgetReady = false;
-    soundCloudDuration = 0;
-    soundCloudPosition = 0;
-    soundCloudPlaying = false;
-    soundCloudAppliedStart = false;
-    const events = window.SC.Widget.Events;
-    const isActiveWidget = () => widget === soundCloudWidget && state.activeMusicDay === day;
-    widget.bind(events.READY, () => {
+  if (!window.SC?.Widget || !iframe.isConnected || state.activeMusicDay !== day || state.cards[day - 1].music?.kind !== "soundcloud") return;
+  const widget = window.SC.Widget(iframe);
+  soundCloudWidget = widget;
+  soundCloudWidgetReady = false;
+  soundCloudDuration = 0;
+  soundCloudPosition = 0;
+  soundCloudPlaying = false;
+  soundCloudAppliedStart = false;
+  const events = window.SC.Widget.Events;
+  const isActiveWidget = () => widget === soundCloudWidget && iframe.isConnected && state.activeMusicDay === day;
+
+  const onWidgetReady = () => {
+    if (!isActiveWidget() || soundCloudWidgetReady) return;
+    soundCloudWidgetReady = true;
+    const music = state.cards[day - 1]?.music;
+    const volume = normalizeVolume(music?.volume);
+    const startMs = normalizeStartSec(music?.startSec) * 1000;
+    widget.setVolume(volume);
+    widget.getDuration((duration) => {
       if (!isActiveWidget()) return;
-      soundCloudWidgetReady = true;
-      const music = state.cards[day - 1]?.music;
-      const volume = normalizeVolume(music?.volume);
-      const startMs = normalizeStartSec(music?.startSec) * 1000;
-      widget.setVolume(volume);
-      widget.getDuration((duration) => {
-        if (!isActiveWidget()) return;
-        soundCloudDuration = Number(duration) || 0;
-        if (startMs > 0 && (!soundCloudDuration || startMs < soundCloudDuration)) {
-          soundCloudPosition = startMs;
-          widget.seekTo(startMs);
-        }
-        syncMusicProgress();
-      });
-      widget.getCurrentSound((sound) => {
-        if (!isActiveWidget() || !sound) return;
-        const frame = iframe.closest(".ipod-frame");
-        const title = frame?.querySelector(".ipod-track-name");
-        const hint = frame?.querySelector(".ipod-screen-hint");
-        const screen = frame?.querySelector(".ipod-screen");
-        const artwork = frame?.querySelector(".ipod-artwork");
-        if (title) title.textContent = sound.title || "SoundCloud track";
-        if (hint) hint.textContent = sound.user?.username ? `by ${sound.user.username} · SoundCloud` : "Streaming from SoundCloud";
-        if (artwork && typeof sound.artwork_url === "string") {
-          try {
-            const artworkUrl = new URL(sound.artwork_url);
-            if (artworkUrl.hostname.endsWith(".sndcdn.com") || artworkUrl.hostname === "sndcdn.com") {
-              artwork.src = artworkUrl.toString().replace(/-(?:large|t\d+x\d+)\.(jpg|png|webp)(\?.*)?$/i, "-t500x500.$1$2");
-              artwork.alt = `Cover artwork for ${sound.title || "SoundCloud track"}`;
-              artwork.hidden = false;
-              screen?.classList.add("has-artwork");
-            }
-          } catch { /* Keep the clean title-only screen if the artwork URL is invalid. */ }
-        }
-      });
-      syncMusicButtons();
-      syncMusicProgress();
-    });
-    widget.bind(events.PLAY, () => {
-      if (!isActiveWidget()) return;
-      soundCloudPlaying = true;
-      const music = state.cards[day - 1]?.music;
-      widget.setVolume(normalizeVolume(music?.volume));
-      const startMs = normalizeStartSec(music?.startSec) * 1000;
-      if (!soundCloudAppliedStart && startMs > 0 && (!soundCloudDuration || startMs < soundCloudDuration)) {
-        soundCloudAppliedStart = true;
-        if (soundCloudPosition < startMs - 1000) {
-          widget.seekTo(startMs);
-        }
-      } else {
-        soundCloudAppliedStart = true;
+      soundCloudDuration = Number(duration) || 0;
+      if (startMs > 0 && (!soundCloudDuration || startMs < soundCloudDuration)) {
+        soundCloudPosition = startMs;
       }
-      syncMusicButtons();
-    });
-    widget.bind(events.PAUSE, () => {
-      if (!isActiveWidget()) return;
-      soundCloudPlaying = false;
-      syncMusicButtons();
-    });
-    widget.bind(events.PLAY_PROGRESS, (event) => {
-      if (!isActiveWidget()) return;
-      soundCloudPosition = Number(event.currentPosition) || 0;
-      if (!soundCloudDuration && event.relativePosition > 0) widget.getDuration((duration) => { soundCloudDuration = Number(duration) || 0; syncMusicProgress(); });
       syncMusicProgress();
     });
-    widget.bind(events.FINISH, () => {
-      if (!isActiveWidget()) return;
-      soundCloudPlaying = false;
-      soundCloudPosition = soundCloudDuration;
-      syncMusicButtons();
-      syncMusicProgress();
+    widget.getCurrentSound((sound) => {
+      if (!isActiveWidget() || !sound) return;
+      const frame = iframe.closest(".ipod-frame");
+      const title = frame?.querySelector(".ipod-track-name");
+      const hint = frame?.querySelector(".ipod-screen-hint");
+      const screen = frame?.querySelector(".ipod-screen");
+      const artwork = frame?.querySelector(".ipod-artwork");
+      if (title) title.textContent = sound.title || "SoundCloud track";
+      if (hint) hint.textContent = sound.user?.username ? `by ${sound.user.username} · SoundCloud` : "Streaming from SoundCloud";
+      if (artwork && typeof sound.artwork_url === "string") {
+        try {
+          const artworkUrl = new URL(sound.artwork_url);
+          if (artworkUrl.hostname.endsWith(".sndcdn.com") || artworkUrl.hostname === "sndcdn.com") {
+            artwork.src = artworkUrl.toString().replace(/-(?:large|t\d+x\d+)\.(jpg|png|webp)(\?.*)?$/i, "-t500x500.$1$2");
+            artwork.alt = `Cover artwork for ${sound.title || "SoundCloud track"}`;
+            artwork.hidden = false;
+            screen?.classList.add("has-artwork");
+          }
+        } catch { /* Keep the clean title-only screen if the artwork URL is invalid. */ }
+      }
     });
-    widget.bind(events.ERROR, () => {
-      if (!isActiveWidget()) return;
-      soundCloudWidgetReady = false;
-      const hint = iframe.closest(".ipod-frame")?.querySelector(".ipod-screen-hint");
-      if (hint) hint.textContent = "This SoundCloud track can’t be played here.";
-      syncMusicButtons();
-    });
-  }).catch(() => {
+    syncMusicButtons();
+    syncMusicProgress();
+    if (pendingSoundCloudPlay) {
+      pendingSoundCloudPlay = false;
+      widget.play();
+    }
+  };
+
+  widget.bind(events.READY, onWidgetReady);
+  // Fallback probe in case the widget finished booting before bind() registered.
+  for (const delay of [800, 2000]) {
+    window.setTimeout(() => {
+      if (!isActiveWidget() || soundCloudWidgetReady) return;
+      try {
+        widget.getDuration((duration) => {
+          if (Number(duration) > 0) onWidgetReady();
+        });
+      } catch { /* Ignore until iframe finishes loading. */ }
+    }, delay);
+  }
+
+  widget.bind(events.PLAY, () => {
+    if (!isActiveWidget()) return;
+    soundCloudWidgetReady = true;
+    pendingSoundCloudPlay = false;
+    soundCloudPlaying = true;
+    const music = state.cards[day - 1]?.music;
+    widget.setVolume(normalizeVolume(music?.volume));
+    const startMs = normalizeStartSec(music?.startSec) * 1000;
+    if (!soundCloudAppliedStart && startMs > 0 && (!soundCloudDuration || startMs < soundCloudDuration)) {
+      soundCloudAppliedStart = true;
+      widget.getPosition((pos) => {
+        if (!isActiveWidget()) return;
+        if (Number(pos) < startMs - 1000) {
+          widget.seekTo(startMs);
+        }
+      });
+    } else {
+      soundCloudAppliedStart = true;
+    }
+    syncMusicButtons();
+  });
+  widget.bind(events.PAUSE, () => {
+    if (!isActiveWidget()) return;
+    soundCloudPlaying = false;
+    syncMusicButtons();
+  });
+  widget.bind(events.PLAY_PROGRESS, (event) => {
+    if (!isActiveWidget()) return;
+    soundCloudPosition = Number(event.currentPosition) || 0;
+    if (!soundCloudDuration && event.relativePosition > 0) widget.getDuration((duration) => { soundCloudDuration = Number(duration) || 0; syncMusicProgress(); });
+    syncMusicProgress();
+  });
+  widget.bind(events.FINISH, () => {
+    if (!isActiveWidget()) return;
+    soundCloudPlaying = false;
+    soundCloudPosition = soundCloudDuration;
+    syncMusicButtons();
+    syncMusicProgress();
+  });
+  widget.bind(events.ERROR, () => {
+    if (!isActiveWidget()) return;
+    soundCloudWidgetReady = false;
+    pendingSoundCloudPlay = false;
     const hint = iframe.closest(".ipod-frame")?.querySelector(".ipod-screen-hint");
-    if (hint) hint.textContent = "SoundCloud could not be reached. Check your connection.";
+    if (hint) hint.textContent = "This SoundCloud track can’t be played here.";
+    syncMusicButtons();
   });
 }
 
@@ -1024,6 +1049,7 @@ function showMusic(day = state.activeMusicDay) {
   soundCloudPosition = 0;
   soundCloudPlaying = false;
   soundCloudAppliedStart = false;
+  pendingSoundCloudPlay = false;
   audioAppliedStart = false;
   calendarAudio.volume = normalizeVolume(music?.volume) / 100;
   if (music?.kind === "audio") {
@@ -1180,9 +1206,13 @@ async function uploadMusic(input, status, day, onMusicChange = null) {
 async function toggleMusic(day) {
   const music = state.cards[day - 1]?.music;
   if (music?.kind === "soundcloud") {
-    if (!soundCloudWidgetReady || !soundCloudWidget) {
-      showToast("SoundCloud is still loading this track.");
+    if (!soundCloudWidget) {
+      pendingSoundCloudPlay = true;
+      showToast("Loading SoundCloud track…");
       return;
+    }
+    if (!soundCloudWidgetReady) {
+      pendingSoundCloudPlay = true;
     }
     if (soundCloudPlaying) soundCloudWidget.pause();
     else soundCloudWidget.play();
@@ -1208,12 +1238,13 @@ function syncMusicButtons() {
     button.classList.toggle("is-playing", playing);
     button.setAttribute("aria-pressed", String(playing));
     button.setAttribute("aria-label", `${playing ? "Pause" : "Play"} music for day ${String(day).padStart(2, "0")}`);
-    button.disabled = !music || (music.kind === "soundcloud" && !soundCloudWidgetReady);
+    button.disabled = !music;
   });
 }
 
 function initialize() {
   loadState();
+  loadSoundCloudApi().catch(() => {});
   setEditMode(state.editMode, false);
   renderSideCrystals();
   if (recipientInput) recipientInput.value = state.recipient;
