@@ -2,8 +2,5 @@
 *.zip
 public/uploads/
 node_modules/
-dist/
-dev-server.mjs
 .env
 .env.*
-

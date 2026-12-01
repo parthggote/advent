@@ -33,9 +33,19 @@ const mimeTypes = {
   ".webp": "image/webp",
 };
 
+const staticRootFiles = new Set([
+  "/index.html",
+  "/styles.css",
+  "/WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg",
+]);
+
+function isAllowedStaticPath(requestedPath) {
+  return staticRootFiles.has(requestedPath) || requestedPath.startsWith("/public/");
+}
+
 const server = createServer(async (request, response) => {
   try {
-    const url = new URL(request.url, "http://localhost");
+    const url = new URL(request.url || "/", "http://localhost");
     if (url.pathname === "/api/calendar") {
       await handleCalendarRequest(request, response);
       return;
@@ -52,11 +62,16 @@ const server = createServer(async (request, response) => {
 
     const pathname = decodeURIComponent(url.pathname);
     const route = pathname.replace(/\/+$/, "") || "/";
-    const requestedPath = route === "/edit" || route === "/preview"
+    const requestedPath = route === "/" || route === "/edit" || route === "/preview"
       ? "/index.html"
-      : pathname.endsWith("/") ? `${pathname}index.html` : pathname;
-    const filePath = resolve(root, `.${requestedPath}`);
+      : pathname;
 
+    if (!isAllowedStaticPath(requestedPath)) {
+      response.writeHead(404).end("Not found");
+      return;
+    }
+
+    const filePath = resolve(root, `.${requestedPath}`);
     if (filePath !== root && !filePath.startsWith(`${root}${sep}`)) {
       response.writeHead(403).end("Forbidden");
       return;
@@ -79,6 +94,8 @@ const server = createServer(async (request, response) => {
 });
 
 const port = Number(process.env.PORT) || 3000;
-server.listen(port, "127.0.0.1", () => {
+server.listen(port, () => {
   console.log(`Advent Calendar is running at http://localhost:${port}`);
 });
+
+export default server;
