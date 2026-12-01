@@ -1,12 +1,12 @@
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
-import { extname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { handleCalendarRequest, handleMediaRequest } from "./lib/handlers.mjs";
 
-const moduleDir = resolve(fileURLToPath(new URL(".", import.meta.url)));
-const root = existsSync(join(moduleDir, "index.html")) ? moduleDir : process.cwd();
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const root = existsSync(join(__dirname, "index.html")) ? __dirname : process.cwd();
 
 try {
   process.loadEnvFile?.(join(root, ".env"));
@@ -36,11 +36,36 @@ const mimeTypes = {
   ".webp": "image/webp",
 };
 
-const staticRootFiles = new Map([
-  ["/index.html", join(root, "index.html")],
-  ["/styles.css", join(root, "styles.css")],
-  ["/WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg", join(root, "WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg")],
-]);
+// Literal path joins allow @vercel/nft to trace these root static files into the serverless bundle.
+const rootCandidates = {
+  "/index.html": [
+    join(__dirname, "index.html"),
+    join(process.cwd(), "index.html"),
+  ],
+  "/styles.css": [
+    join(__dirname, "styles.css"),
+    join(process.cwd(), "styles.css"),
+  ],
+  "/WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg": [
+    join(__dirname, "WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg"),
+    join(process.cwd(), "WhatsApp Image 2026-12-01 at 2.30.15 AM.jpeg"),
+  ],
+  "/public/app.js": [
+    join(__dirname, "public", "app.js"),
+    join(process.cwd(), "public", "app.js"),
+  ],
+};
+
+async function findExistingFile(candidates) {
+  for (const candidate of candidates) {
+    try {
+      if ((await stat(candidate)).isFile()) return candidate;
+    } catch {
+      // Try next candidate path.
+    }
+  }
+  return null;
+}
 
 export const config = {
   api: {
@@ -77,21 +102,25 @@ export default async function handler(request, response) {
       ? "/index.html"
       : pathname;
 
-    let filePath = staticRootFiles.get(requestedPath);
-    if (!filePath && requestedPath.startsWith("/public/")) {
-      filePath = resolve(root, `.${requestedPath}`);
-      if (filePath !== root && !filePath.startsWith(`${root}${sep}`)) {
+    let filePath = null;
+    if (requestedPath in rootCandidates) {
+      filePath = await findExistingFile(rootCandidates[requestedPath]);
+    } else if (requestedPath.startsWith("/public/")) {
+      const relativePublicPath = requestedPath.slice("/public/".length);
+      const candidates = [__dirname, process.cwd()].map((base) => {
+        const publicDir = resolve(base, "public");
+        const resolved = resolve(publicDir, relativePublicPath);
+        return resolved.startsWith(`${publicDir}${sep}`) ? resolved : null;
+      }).filter(Boolean);
+      if (!candidates.length) {
         response.writeHead(403).end("Forbidden");
         return;
       }
+      filePath = await findExistingFile(candidates);
     }
 
     if (!filePath) {
-      response.writeHead(404).end("Not found");
-      return;
-    }
-
-    if (!(await stat(filePath)).isFile()) {
+      console.error("Static file not found:", requestedPath, { __dirname, cwd: process.cwd() });
       response.writeHead(404).end("Not found");
       return;
     }
@@ -102,8 +131,9 @@ export default async function handler(request, response) {
       "X-Content-Type-Options": "nosniff",
     });
     response.end(request.method === "HEAD" ? undefined : contents);
-  } catch {
-    response.writeHead(404).end("Not found");
+  } catch (error) {
+    console.error("Server handler error:", error);
+    response.writeHead(500).end("Internal server error");
   }
 }
 
