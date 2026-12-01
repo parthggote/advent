@@ -358,22 +358,78 @@ function makeScrapbookCard(day, card = state.cards[day - 1], includeMusic = true
 
   const photo = document.createElement("figure");
   photo.className = "template-photo";
-  if (card.media?.kind === "image") {
-    const image = document.createElement("img");
-    image.className = "template-photo-image";
-    image.src = card.media.src;
-    image.alt = card.media.name || `Photo for day ${day}`;
-    photo.append(image);
-  } else {
+  const memoryCaption = card.photoCaption?.trim() || "a little memory";
+  const memorySlide = (() => {
+    if (card.media?.kind === "image") {
+      const image = document.createElement("img");
+      image.className = "template-photo-image";
+      image.src = card.media.src;
+      image.alt = card.media.name || `Photo for day ${day}`;
+      return image;
+    }
     const placeholder = document.createElement("div");
     placeholder.className = "template-photo-placeholder";
     placeholder.innerHTML = '<span aria-hidden="true">♡</span><small>your photo here</small>';
-    photo.append(placeholder);
-  }
+    return placeholder;
+  })();
+
   const caption = document.createElement("figcaption");
   caption.className = "template-photo-caption";
-  caption.textContent = card.photoCaption?.trim() || "a little memory";
-  photo.append(caption);
+  caption.textContent = memoryCaption;
+
+  if (card.gift?.src) {
+    photo.classList.add("has-gift");
+    const viewport = document.createElement("div");
+    viewport.className = "template-photo-viewport";
+    const track = document.createElement("div");
+    track.className = "template-photo-track";
+
+    const slideOne = document.createElement("div");
+    slideOne.className = "template-photo-slide";
+    slideOne.append(memorySlide);
+
+    const slideTwo = document.createElement("div");
+    slideTwo.className = "template-photo-slide";
+    const giftImage = document.createElement("img");
+    giftImage.className = "template-photo-image";
+    giftImage.src = card.gift.src;
+    giftImage.alt = card.gift.name || `Gift for day ${day}`;
+    slideTwo.append(giftImage);
+
+    track.append(slideOne, slideTwo);
+    viewport.append(track);
+
+    const giftToggle = document.createElement("button");
+    giftToggle.className = "gift-toggle-button";
+    giftToggle.type = "button";
+    giftToggle.setAttribute("aria-pressed", "false");
+    giftToggle.setAttribute("aria-label", "Open gift photo");
+    giftToggle.title = "Open gift";
+    const giftIcon = document.createElement("img");
+    giftIcon.className = "gift-icon-art";
+    giftIcon.src = "assets/pin-gift-box.png";
+    giftIcon.alt = "";
+    giftIcon.draggable = false;
+    const giftBadge = document.createElement("span");
+    giftBadge.className = "gift-toggle-label";
+    giftBadge.textContent = "Gift";
+    giftToggle.append(giftIcon, giftBadge);
+
+    giftToggle.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const showingGift = !photo.classList.contains("is-gift");
+      photo.classList.toggle("is-gift", showingGift);
+      giftToggle.setAttribute("aria-pressed", String(showingGift));
+      giftToggle.setAttribute("aria-label", showingGift ? "Back to memory photo" : "Open gift photo");
+      giftToggle.title = showingGift ? "Back to memory" : "Open gift";
+      giftBadge.textContent = showingGift ? "Memory" : "Gift";
+      caption.textContent = showingGift ? "a little gift" : memoryCaption;
+    });
+
+    photo.append(viewport, caption, giftToggle);
+  } else {
+    photo.append(memorySlide, caption);
+  }
 
   artboard.append(template, letter, photo);
   if (includeMusic && card.music) artboard.append(makeMusicCard(day, false, null, interactiveMusic));
@@ -387,55 +443,6 @@ function makeScrapbookCard(day, card = state.cards[day - 1], includeMusic = true
     if (card.media.kind === "video") media.playsInline = true;
     media.preload = "metadata";
     note.append(media);
-  }
-
-  if (card.gift?.src) {
-    const giftBox = document.createElement("div");
-    giftBox.className = "gift-box";
-
-    const trigger = document.createElement("button");
-    trigger.className = "gift-trigger";
-    trigger.type = "button";
-    trigger.setAttribute("aria-expanded", "false");
-    const icon = document.createElement("span");
-    icon.className = "gift-trigger-icon";
-    icon.setAttribute("aria-hidden", "true");
-    icon.textContent = "🎁";
-    const textWrap = document.createElement("span");
-    textWrap.className = "gift-trigger-text";
-    const label = document.createElement("strong");
-    label.textContent = "Gift";
-    const hint = document.createElement("small");
-    hint.textContent = "Click to open your surprise";
-    textWrap.append(label, hint);
-    const chevron = document.createElement("span");
-    chevron.className = "gift-trigger-chevron";
-    chevron.setAttribute("aria-hidden", "true");
-    chevron.textContent = "▾";
-    trigger.append(icon, textWrap, chevron);
-
-    const reveal = document.createElement("figure");
-    reveal.className = "gift-reveal";
-    reveal.hidden = true;
-    const giftImg = document.createElement("img");
-    giftImg.className = "gift-image";
-    giftImg.src = card.gift.src;
-    giftImg.alt = card.gift.name || `Gift for day ${day}`;
-    const giftCaption = document.createElement("figcaption");
-    giftCaption.className = "gift-caption";
-    giftCaption.textContent = "A little gift for you";
-    reveal.append(giftImg, giftCaption);
-
-    trigger.addEventListener("click", () => {
-      const opening = reveal.hidden;
-      reveal.hidden = !opening;
-      giftBox.classList.toggle("is-open", opening);
-      trigger.setAttribute("aria-expanded", String(opening));
-      hint.textContent = opening ? "Click to tuck back" : "Click to open your surprise";
-    });
-
-    giftBox.append(trigger, reveal);
-    note.append(giftBox);
   }
   return note;
 }
@@ -923,6 +930,7 @@ function makeEditor(day) {
   }, true, false);
   enablePhotoPicker(samplePreview);
   const openPhotoPicker = (event) => {
+    if (event.target.closest(".gift-toggle-button")) return;
     if (!event.target.closest(".template-photo")) return;
     event.preventDefault();
     mediaPicker.input.click();
