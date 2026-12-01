@@ -172,6 +172,9 @@ function safeSetState(data) {
     media: card?.media && isAllowedMediaSrc(card.media.src) && ["image", "video", "audio"].includes(card.media.kind)
       ? { src: card.media.src, kind: card.media.kind, name: typeof card.media.name === "string" ? card.media.name.slice(0, 120) : "Attached media" }
       : null,
+    gift: card?.gift && isAllowedMediaSrc(card.gift.src)
+      ? { src: card.gift.src, name: typeof card.gift.name === "string" ? card.gift.name.slice(0, 120) : "Gift photo" }
+      : null,
     music: normalizeMusic(card?.music),
   }));
   state.customCards = new Set(Array.isArray(data.customCards) ? data.customCards.filter((day) => Number.isInteger(day) && day >= 1 && day <= 24) : []);
@@ -384,6 +387,55 @@ function makeScrapbookCard(day, card = state.cards[day - 1], includeMusic = true
     if (card.media.kind === "video") media.playsInline = true;
     media.preload = "metadata";
     note.append(media);
+  }
+
+  if (card.gift?.src) {
+    const giftBox = document.createElement("div");
+    giftBox.className = "gift-box";
+
+    const trigger = document.createElement("button");
+    trigger.className = "gift-trigger";
+    trigger.type = "button";
+    trigger.setAttribute("aria-expanded", "false");
+    const icon = document.createElement("span");
+    icon.className = "gift-trigger-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = "🎁";
+    const textWrap = document.createElement("span");
+    textWrap.className = "gift-trigger-text";
+    const label = document.createElement("strong");
+    label.textContent = "Gift";
+    const hint = document.createElement("small");
+    hint.textContent = "Click to open your surprise";
+    textWrap.append(label, hint);
+    const chevron = document.createElement("span");
+    chevron.className = "gift-trigger-chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    chevron.textContent = "▾";
+    trigger.append(icon, textWrap, chevron);
+
+    const reveal = document.createElement("figure");
+    reveal.className = "gift-reveal";
+    reveal.hidden = true;
+    const giftImg = document.createElement("img");
+    giftImg.className = "gift-image";
+    giftImg.src = card.gift.src;
+    giftImg.alt = card.gift.name || `Gift for day ${day}`;
+    const giftCaption = document.createElement("figcaption");
+    giftCaption.className = "gift-caption";
+    giftCaption.textContent = "A little gift for you";
+    reveal.append(giftImg, giftCaption);
+
+    trigger.addEventListener("click", () => {
+      const opening = reveal.hidden;
+      reveal.hidden = !opening;
+      giftBox.classList.toggle("is-open", opening);
+      trigger.setAttribute("aria-expanded", String(opening));
+      hint.textContent = opening ? "Click to tuck back" : "Click to open your surprise";
+    });
+
+    giftBox.append(trigger, reveal);
+    note.append(giftBox);
   }
   return note;
 }
@@ -743,47 +795,88 @@ function makeEditor(day) {
   messageInput.addEventListener("input", refreshPreview);
   photoCaptionInput.addEventListener("input", refreshPreview);
 
-  const mediaLabel = document.createElement("label");
-  mediaLabel.className = "media-picker";
-  mediaLabel.append(document.createTextNode("Add a photo, video, or audio clip"));
-  const mediaInput = document.createElement("input");
-  mediaInput.type = "file";
-  mediaInput.accept = "image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,audio/mpeg,audio/mp4,audio/ogg,audio/wav";
-  mediaInput.setAttribute("aria-label", "Choose a photo, video, or audio clip for this note");
-  const mediaStatus = document.createElement("span");
-  mediaStatus.className = "media-status";
-  mediaStatus.textContent = state.cards[day - 1].media?.name || "No attachment selected";
-  mediaLabel.append(mediaInput, mediaStatus);
-  if (state.cards[day - 1].media) {
-    const removeMedia = document.createElement("button");
-    removeMedia.className = "button button-quiet";
-    removeMedia.type = "button";
-    removeMedia.textContent = "Remove attachment";
-    removeMedia.addEventListener("click", () => {
-      state.cards[day - 1].media = null;
-      saveState();
-      mediaStatus.textContent = "No attachment selected";
-      removeMedia.remove();
-      refreshPreview();
+  const createAttachmentPicker = ({ labelText, accept, ariaLabel, emptyText, removeText, initialValue, onUpload, onRemove }) => {
+    const label = document.createElement("label");
+    label.className = "media-picker";
+    label.append(document.createTextNode(labelText));
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = accept;
+    input.setAttribute("aria-label", ariaLabel);
+    const status = document.createElement("span");
+    status.className = "media-status";
+    status.textContent = initialValue?.name || emptyText;
+    label.append(input, status);
+
+    let removeButton = null;
+    const ensureRemoveButton = () => {
+      if (removeButton) return;
+      removeButton = document.createElement("button");
+      removeButton.className = "button button-quiet";
+      removeButton.type = "button";
+      removeButton.textContent = removeText;
+      removeButton.addEventListener("click", () => {
+        onRemove();
+        saveState();
+        status.textContent = emptyText;
+        removeButton.remove();
+        removeButton = null;
+        refreshPreview();
+      });
+      label.append(removeButton);
+    };
+    if (initialValue) ensureRemoveButton();
+
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      status.textContent = "Uploading…";
+      try {
+        const uploaded = await uploadMediaFile(file, file.type);
+        onUpload(uploaded, file);
+        state.customCards.add(day);
+        saveState();
+        status.textContent = `Attached: ${file.name}`;
+        ensureRemoveButton();
+        refreshPreview();
+      } catch (error) {
+        status.textContent = error?.message || "Upload failed. Please try again.";
+      } finally {
+        input.value = "";
+      }
     });
-    mediaLabel.append(removeMedia);
-  }
-  mediaInput.addEventListener("change", async () => {
-    const file = mediaInput.files?.[0];
-    if (!file) return;
-    mediaStatus.textContent = "Uploading attachment…";
-    try {
-      const uploaded = await uploadMediaFile(file, file.type);
+
+    return { label, input };
+  };
+
+  const mediaPicker = createAttachmentPicker({
+    labelText: "Add a photo, video, or audio clip",
+    accept: "image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,audio/mpeg,audio/mp4,audio/ogg,audio/wav",
+    ariaLabel: "Choose a photo, video, or audio clip for this note",
+    emptyText: "No attachment selected",
+    removeText: "Remove attachment",
+    initialValue: state.cards[day - 1].media,
+    onUpload: (uploaded, file) => {
       state.cards[day - 1].media = { src: uploaded.src, kind: uploaded.kind, name: file.name };
-      state.customCards.add(day);
-      saveState();
-      mediaStatus.textContent = `Attached: ${file.name}`;
-      refreshPreview();
-    } catch (error) {
-      mediaStatus.textContent = error?.message || "Upload failed. Please try again.";
-    } finally {
-      mediaInput.value = "";
-    }
+    },
+    onRemove: () => {
+      state.cards[day - 1].media = null;
+    },
+  });
+
+  const giftPicker = createAttachmentPicker({
+    labelText: "Add a gift image (revealed when clicking Gift)",
+    accept: "image/jpeg,image/png,image/webp,image/gif",
+    ariaLabel: "Choose a gift image for this card",
+    emptyText: "No gift image selected",
+    removeText: "Remove gift",
+    initialValue: state.cards[day - 1].gift,
+    onUpload: (uploaded, file) => {
+      state.cards[day - 1].gift = { src: uploaded.src, name: file.name };
+    },
+    onRemove: () => {
+      state.cards[day - 1].gift = null;
+    },
   });
 
   const actions = document.createElement("div");
@@ -800,7 +893,7 @@ function makeEditor(day) {
   actions.append(saveButton, cancelButton);
 
   const musicCard = makeMusicCard(day, true, refreshPreview, true);
-  form.append(titleLabel, messageLabel, photoCaptionLabel, mediaLabel, musicCard, actions);
+  form.append(titleLabel, messageLabel, photoCaptionLabel, mediaPicker.label, giftPicker.label, musicCard, actions);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const activeMusicCard = form.querySelector(".ipod-player-card");
@@ -832,7 +925,7 @@ function makeEditor(day) {
   const openPhotoPicker = (event) => {
     if (!event.target.closest(".template-photo")) return;
     event.preventDefault();
-    mediaInput.click();
+    mediaPicker.input.click();
   };
   sample.addEventListener("click", openPhotoPicker);
   sample.addEventListener("keydown", (event) => {
