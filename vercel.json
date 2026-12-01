@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "",
+  "outputDirectory": ".",
+  "rewrites": [
+    { "source": "/edit", "destination": "/index.html" },
+    { "source": "/edit/", "destination": "/index.html" },
+    { "source": "/preview", "destination": "/index.html" },
+    { "source": "/preview/", "destination": "/index.html" }
+  ]
+}
